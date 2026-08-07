@@ -1,0 +1,25 @@
+# SECRETS — never commit
+.env
+.env.*
+*.key
+*.pem
+
+# generated at run time
+.nodus/
+audit_tmp_project/
+workspace/
+
+# tooling caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# environments
+venv/
+.venv/
+
+# local copy of the Nodus assistant skill; pins a version and goes stale.
+# canonical: https://github.com/Masterplanner25/Nodus/tree/main/skills
+.codex/

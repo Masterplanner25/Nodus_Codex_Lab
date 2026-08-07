@@ -1,0 +1,317 @@
+let workflow_input = {
+    "task_type": "repo_change_request",
+    "run_id": "run_placeholder",
+    "repo_id": "repo_placeholder",
+    "repo_path": "C:\\dev\\service-a",
+    "branch": "main",
+    "request_text": "placeholder request",
+    "requester_id": "user_placeholder",
+    "subject_id": "subject_placeholder",
+    "risk_tolerance": "medium",
+    "base_commit": "base_commit_placeholder",
+    "target_files": ["README.md"],
+    "validation_commands": [],
+    "tenant_policy": {
+        "tenant_id": "tenant_placeholder",
+        "allowed_branches": ["main"],
+        "allowed_validation_modules": ["py_compile"],
+        "allowed_validation_executables": ["pytest"],
+        "readable_memory_scopes": ["run", "subject", "agent"]
+    },
+    "memory_sources": {
+        "subject_id": "subject_placeholder",
+        "subject_records": [],
+        "agent_records": []
+    }
+}
+
+workflow repo_change_request_v1 {
+    state request = {}
+    state classification = {}
+    state policy_assessment = {}
+    state memory_context = {}
+    state inspection = {}
+    state plan = {}
+    state approval = {}
+    state result_summary = ""
+    state final_status = "pending"
+
+    step intake {
+        request = workflow_input
+        return request
+    }
+
+    step classify_request after intake {
+        classification = {
+            "task_class": "bounded_repo_edit",
+            "scope_status": "supported",
+            "needs_write_approval": true,
+            "tool_profile": "repo_edit_standard",
+            "estimated_risk": "medium"
+        }
+        return classification
+    }
+
+    step evaluate_policy after classify_request {
+        let tenant_policy = workflow_input["tenant_policy"]
+        let branch_allowed = false
+        let allowed_branches = tenant_policy["allowed_branches"]
+        for item in allowed_branches {
+            if (item == request["branch"]) {
+                branch_allowed = true
+            }
+        }
+        let validation_commands = workflow_input["validation_commands"]
+        let validation_command_count = len(validation_commands)
+        let target_file_count = len(request["target_files"])
+        let derived_risk = request["risk_tolerance"]
+        if (target_file_count > 3i) {
+            derived_risk = "high"
+        }
+        policy_assessment = {
+            "tenant_id": tenant_policy["tenant_id"],
+            "branch_allowed": branch_allowed,
+            "allowed_branches": allowed_branches,
+            "validation_command_count": validation_command_count,
+            "allowed_validation_modules": tenant_policy["allowed_validation_modules"],
+            "allowed_validation_executables": tenant_policy["allowed_validation_executables"],
+            "target_file_count": target_file_count,
+            "readable_memory_scopes": tenant_policy["readable_memory_scopes"],
+            "derived_risk": derived_risk,
+            "enforcement_boundary": "host_enforced_workflow_assessed"
+        }
+        return policy_assessment
+    }
+
+    step recall_memory after evaluate_policy {
+        let memory_sources = workflow_input["memory_sources"]
+        let subject_records = memory_sources["subject_records"]
+        let agent_records = memory_sources["agent_records"]
+        let subject_memories = []
+        let agent_memories = []
+        let subject_memory_ids = []
+        let agent_memory_ids = []
+        let memory_reads = []
+        for item in subject_records {
+            list_push(subject_memory_ids, item["memory_id"])
+            list_push(subject_memories, {
+                "memory_id": item["memory_id"],
+                "kind": item["kind"],
+                "summary": item["content"]["summary"],
+                "path": item["path"]
+            })
+        }
+        for item in agent_records {
+            list_push(agent_memory_ids, item["memory_id"])
+            list_push(agent_memories, {
+                "memory_id": item["memory_id"],
+                "kind": item["kind"],
+                "summary": item["content"]["summary"],
+                "path": item["path"]
+            })
+        }
+        list_push(memory_reads, {
+            "scope_type": "subject",
+            "scope_key": memory_sources["subject_id"],
+            "path_prefix": "outcomes/",
+            "memory_ids": subject_memory_ids
+        })
+        list_push(memory_reads, {
+            "scope_type": "agent",
+            "scope_key": "repo_change_request",
+            "path_prefix": "playbooks/",
+            "memory_ids": agent_memory_ids
+        })
+        memory_context = {
+            "subject_memories": subject_memories,
+            "agent_memories": agent_memories,
+            "subject_id": memory_sources["subject_id"],
+            "reads": memory_reads
+        }
+        return memory_context
+    }
+
+    step inspect_repo after recall_memory {
+        inspection = {
+            "candidate_files": request["target_files"],
+            "working_tree_clean": true,
+            "base_commit": request["base_commit"]
+        }
+        return inspection
+    }
+
+    step plan_change after inspect_repo {
+        plan = {
+            "plan_summary": "Prepare a bounded repository change after approval.",
+            "proposed_files": inspection["candidate_files"],
+            "validation_plan": ["Run targeted validation after applying the change."],
+            "execution_contract": {
+                "base_commit": request["base_commit"],
+                "allowed_files": inspection["candidate_files"],
+                "validation_commands": workflow_input["validation_commands"]
+            },
+            "policy_assessment": policy_assessment
+        }
+        return plan
+    }
+
+    step request_write_approval after plan_change {
+        let approval_id = "approval:" + current_workflow_id()
+        let proposed_file_count = len(plan["proposed_files"])
+        let repo_id = request["repo_id"]
+        let branch = request["branch"]
+        approval = {
+            "approval_id": approval_id,
+            "event_type": "approval.decision",
+            "correlation_key": current_workflow_id(),
+            "status": "pending",
+            "risk_level": policy_assessment["derived_risk"],
+            "action_summary": "Apply a bounded code patch to \(proposed_file_count) files in \(repo_id) on branch \(branch)",
+            "risk_reason": "Repository files will be modified.",
+            "guarded_action": {
+                "tool_names": ["repo.inspect", "repo.apply_patch", "repo.run_tests"],
+                "base_commit": request["base_commit"],
+                "allowed_files": plan["proposed_files"],
+                "validation_commands": workflow_input["validation_commands"]
+            },
+            "policy_assessment": policy_assessment
+        }
+        return approval
+    }
+
+    step wait_for_approval after request_write_approval {
+        checkpoint "pre_write_approval"
+        return workflow_wait(approval["event_type"], approval["correlation_key"], {"approval_id": approval["approval_id"]}, 604800000.0)
+    }
+
+    step apply_change after wait_for_approval {
+        let decision = workflow_resume_payload()
+        if (decision == nil) {
+            final_status = "failed_terminal"
+            return {
+                "status": final_status,
+                "error": "missing resume payload"
+            }
+        }
+        if (decision["decision"] != "approve") {
+            final_status = "cancelled"
+            return {
+                "status": final_status,
+                "decision": decision["decision"]
+            }
+        }
+        final_status = "executing"
+        return {
+            "status": final_status,
+            "changed_files": plan["proposed_files"],
+            "new_head": "new_head_placeholder"
+        }
+    }
+
+    step validate_change after apply_change {
+        if (final_status != "executing") {
+            return {
+                "status": final_status,
+                "checks": []
+            }
+        }
+        return {
+            "status": "passed",
+            "checks": [
+                {
+                    "name": "placeholder_validation",
+                    "status": "passed"
+                }
+            ]
+        }
+    }
+
+    step finalize_run after validate_change {
+        let success_summary = "Applied approved repository writes and completed validation."
+        let cancelled_summary = "Approval rejected or expired before repository mutation."
+        let retryable_failure_summary = "Repository writes were applied but validation failed."
+        let terminal_failure_summary = "Workflow finished with terminal error."
+        let outcome_class = "terminal_failure"
+        let error_code = "workflow_finalize_error"
+        if (final_status == "executing") {
+            final_status = "completed"
+            result_summary = success_summary
+            outcome_class = "success"
+            error_code = nil
+        } else if (final_status == "pending") {
+            final_status = "failed_terminal"
+            result_summary = "Workflow reached finalize_run without a resolved outcome."
+            outcome_class = "terminal_failure"
+            error_code = "workflow_finalize_error"
+        } else if (final_status == "cancelled") {
+            result_summary = cancelled_summary
+            outcome_class = "cancelled"
+            error_code = "approval_not_granted"
+        } else {
+            result_summary = terminal_failure_summary
+            outcome_class = "terminal_failure"
+            error_code = "workflow_finalize_error"
+        }
+        return {
+            "result_type": "repo_change_result",
+            "summary": result_summary,
+            "status": final_status,
+            "outcome_class": outcome_class,
+            "error_code": error_code,
+            "result_contract": {
+                "result_type": "repo_change_result",
+                "success_summary": success_summary,
+                "cancelled_summary": cancelled_summary,
+                "retryable_failure_summary": retryable_failure_summary,
+                "terminal_failure_summary": terminal_failure_summary
+            },
+            "memory_context": memory_context
+        }
+    }
+
+    step persist_outcome after finalize_run {
+        let memory_writes = [
+            {
+                "scope_type": "run",
+                "scope_key": request["run_id"],
+                "path": "outcome/final",
+                "kind": "outcome",
+                "content": {
+                    "run_id": request["run_id"],
+                    "status": final_status,
+                    "summary": result_summary,
+                    "workflow_name": "repo_change_request_v1"
+                }
+            },
+            {
+                "scope_type": "subject",
+                "scope_key": request["subject_id"],
+                "path": "outcomes/latest",
+                "kind": "outcome",
+                "content": {
+                    "run_id": request["run_id"],
+                    "status": final_status,
+                    "summary": result_summary,
+                    "repo_id": request["repo_id"],
+                    "changed_files": plan["proposed_files"]
+                }
+            }
+        ]
+        if (final_status == "completed") {
+            list_push(memory_writes, {
+                "scope_type": "agent",
+                "scope_key": "repo_change_request",
+                "path": "playbooks/" + request["repo_id"],
+                "kind": "playbook",
+                "content": {
+                    "summary": "Successful repo change outcome for " + request["repo_id"] + ".",
+                    "result_summary": result_summary
+                }
+            })
+        }
+        return {
+            "memory_writes": memory_writes,
+            "status": final_status
+        }
+    }
+}

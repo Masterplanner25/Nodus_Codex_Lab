@@ -23,3 +23,6 @@ venv/
 # local copy of the Nodus assistant skill; pins a version and goes stale.
 # canonical: https://github.com/Masterplanner25/Nodus/tree/main/skills
 .codex/
+
+# local session notes
+Session Handoff.md

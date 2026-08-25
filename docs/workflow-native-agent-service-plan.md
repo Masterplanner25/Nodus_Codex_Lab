@@ -12,8 +12,9 @@ Build a small agent service where Nodus is the durable execution layer for long-
 
 Current implementation note:
 
-- the implemented V1 contract is narrower than this planning document
+- this document is now a planning and architecture-history reference, not the shipped V1 contract
 - the current source of truth for the shipped `repo_change_request` slice is [docs/repo-change-request-api-contract.md](/C:/dev/codexnodus/docs/repo-change-request-api-contract.md)
+- the current workflow boundary for the shipped slice is captured in [docs/repo-change-request-workflow-spec.md](/C:/dev/codexnodus/docs/repo-change-request-workflow-spec.md)
 - generic non-approval resume and external memory backend integration remain deferred
 
 The first release should prove one thing: Nodus can own durable agent execution better than an ad hoc Python workflow.
@@ -102,12 +103,11 @@ Deliverables:
 - get-run API
 - list-runs API
 - approve/reject API
-- resume API
 - event/log inspection shape
 
 Exit criteria:
 
-- a client can submit, inspect, approve, and resume without internal knowledge
+- a client can submit, inspect, and drive approval-based control flow without internal knowledge
 
 ### 5. Workflow Design
 
@@ -151,7 +151,7 @@ Exit criteria:
     - submit task
     - inspect run
     - approve/reject
-    - resume
+    - approval-driven resume control
     |
     v
 [Run Store / Metadata Store]
@@ -164,22 +164,27 @@ Exit criteria:
     +------------------------+
     |                        |
     v                        v
-[Execution Host]         [Approval Service]
+[Execution Host]         [Approval Persistence]
     - loads Nodus            - stores decisions
-    - starts workflow        - emits resume events
-    - persists waits         - records approver identity
+    - starts workflow        - records approver identity
+    - persists waits         - feeds approval-driven resume
     - handles retries
     - resumes runs
     |
     +-----------+-----------+-----------+
     |           |           |           |
     v           v           v           v
-[Tool Layer] [Memory]   [Event Bus] [Observability]
-    - typed      - recall     - state      - traces
-    - risk       - write      changes      - metrics
-    - timeout    - scoped     - run        - audit logs
-    - approval                 events
+[Tool Layer] [Memory Store] [Run Events] [Observability]
+    - typed      - scoped      - state      - traces
+    - risk       - recall      changes      - metrics
+    - timeout    - write       - run        - audit logs
+    - approval   - outcome     events
 ```
+
+Current shipped-slice note:
+
+- the current implementation keeps approvals, memory persistence, and run-event persistence inside the host service rather than as separately deployed subsystems
+- there is no generic `POST /runs/{run_id}/resume` surface in the shipped V1 slice
 
 ## Responsibility Split
 
@@ -244,14 +249,18 @@ Rules:
 
 ## Core Data Model
 
+Status note:
+
+- the following model list is architectural planning material, not the exact shipped schema
+- for the implemented surface, use the API contract and live models in `src/nodus_codex_lab/models.py`
+
 ### TaskRequest
 
 - `task_id`
 - `tenant_id`
 - `task_type`
 - `input`
-- `priority`
-- `submitted_at`
+- `created_at`
 
 ### Run
 
@@ -269,7 +278,6 @@ Rules:
 - `checkpoint_id`
 - `run_id`
 - `label`
-- `state_blob`
 - `resume_contract`
 - `created_at`
 
@@ -305,7 +313,6 @@ Rules:
 - `scope_key`
 - `path`
 - `content`
-- `embedding_ref`
 - `created_at`
 - `updated_at`
 
@@ -348,9 +355,13 @@ Supported scopes:
 Supported operations:
 
 - structured lookup
-- semantic recall
 - write/update
 - outcome recording
+
+Current shipped-slice note:
+
+- the implemented slice uses persisted host-backed scoped lookup and workflow-shaped memory intent
+- semantic recall and external memory backends remain future-facing, not part of the current shipped contract
 
 Constraint:
 
@@ -418,24 +429,26 @@ Rules:
 
 - reject the current approval request
 
-### `POST /runs/{run_id}/resume`
-
-- resume with external payload if the run is waiting
-
 ### `GET /approvals/{approval_id}`
 
 - approval detail
+
+Current shipped-slice note:
+
+- the implemented V1 API does not expose generic resume
+- approval decisions are the only supported external resume path in the current slice
+- additional implemented inspection endpoints exist beyond this draft, including tool invocations, artifacts, memory, result, and approval listing
 
 ## Example Run Snapshot
 
 ```json
 {
   "run_id": "run_123",
-  "workflow": "task_triage",
+  "workflow_name": "repo_change_request_v1",
   "status": "waiting_for_approval",
-  "current_step": "send_final_action",
-  "attempt_count": 2,
-  "checkpoint_label": "pre_send",
+  "current_step": "wait_for_approval",
+  "attempt_count": 1,
+  "checkpoint_label": "pre_write_approval",
   "waiting_on": {
     "type": "approval",
     "approval_id": "appr_456"
@@ -484,11 +497,11 @@ Critical scenario tests:
 
 ## Major Design Risks
 
-1. Resume semantics are underspecified.
-2. Tool side effects are not modeled strongly enough.
-3. Memory becomes hidden mutable state.
-4. Approval is treated as an afterthought.
-5. Workflow definitions become too flexible too early.
+1. Generic non-approval resume is still intentionally deferred and should not leak back into the contract casually.
+2. Tool side effects still need careful modeling if the repo expands beyond the current narrow slice.
+3. Memory must stay inspectable and not turn into hidden mutable state as richer recall is added.
+4. Future expansion could drift reasoning back into Python unless the workflow boundary stays explicit.
+5. Workflow definitions could become too flexible too early if the repo broadens before a second workflow family is chosen intentionally.
 
 ## Recommended First Use Case
 
@@ -506,3 +519,8 @@ Avoid a general autonomous agent as V1. Too broad.
 A user submits a task, the service starts a Nodus workflow, calls tools, reads memory, pauses for approval, survives interruption, resumes correctly, and produces a complete auditable run record.
 
 If that works reliably, the platform is real.
+
+Current status as of August 25, 2026:
+
+- the `repo_change_request` vertical slice has met this bar in the current repo
+- the remaining value of this document is architectural context and future-scope guidance, not definition of the currently shipped API

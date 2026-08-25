@@ -1,51 +1,45 @@
-# Agent Service Notes
+# Nodus Codex Lab Contract
 
-## Goal
+## Purpose
 
-Build a workflow-native agent service where Nodus is the execution layer for durable runs that require:
+This repo exists to test whether Codex can work effectively in Nodus under realistic agent-style workflow conditions.
 
-- retries
-- approvals
-- memory
-- pause/resume
-- auditability
+It is not primarily a product repo. It is a proving ground for:
 
-This file is the short working contract. The fuller planning document lives at [docs/workflow-native-agent-service-plan.md](/C:/dev/codexnodus/docs/workflow-native-agent-service-plan.md).
+- Nodus workflow authoring
+- durable pause/resume behavior
+- approval-gated execution
+- memory usage and auditability
+- host/runtime boundary design
+- Codex skill, docs, and ecosystem feedback
 
-## V1 Intent
+This file is the short working contract. The broader planning context lives in [docs/workflow-native-agent-service-plan.md](/C:/dev/codexnodus/docs/workflow-native-agent-service-plan.md).
 
-Prove one narrow vertical slice:
+## Current Slice
+
+The shipped vertical slice is `repo_change_request`.
+
+It proves one narrow path:
 
 1. submit a task
 2. run a Nodus workflow
-3. call tools
+3. inspect and plan a bounded repo change
 4. read/write memory
-5. pause for approval
+5. pause for approval before mutation
 6. resume safely
-7. finish with a durable run record
+7. finish with a durable run record, artifacts, and audit trail
 
-Request contract note:
-
-- `execution_plan` is required for write-stage execution
-- legacy top-level write and validation fields were removed before first adoption
-- current V1 policy is intentionally narrow, but now enforced through tenant policy objects rather than hard-coded global checks
-
-## Chosen First Use Case
-
-The first concrete workflow family is `repo_change_request`.
-
-Why this one:
-
-- it is operationally real
-- it stays narrow
-- it requires read-only discovery before writes
-- it forces an approval gate before repository mutation
-- it exercises resume, retries, memory, and auditability in one flow
-
-Concrete specs live in:
+The detailed current specs live in:
 
 - [docs/repo-change-request-workflow-spec.md](/C:/dev/codexnodus/docs/repo-change-request-workflow-spec.md)
 - [docs/repo-change-request-api-contract.md](/C:/dev/codexnodus/docs/repo-change-request-api-contract.md)
+
+## Contract Notes
+
+- `execution_plan` is required for write-stage execution
+- legacy top-level write and validation fields were removed before first adoption
+- generic non-approval resume is still deferred
+- the current V1 policy is intentionally narrow and enforced through tenant policy objects
 
 ## Scope Boundaries
 
@@ -57,8 +51,8 @@ In scope:
 - tool execution with retry policy
 - approval wait/resume
 - memory integration
-- inspection APIs, including approval and memory inspection
-- tenant-scoped API enforcement with tenant policy objects for repo roots, branches, validation commands, and memory scopes
+- inspection APIs for runs, approvals, artifacts, tool invocations, and memory
+- tenant-scoped policy enforcement for repo roots, branches, validation commands, and memory scopes
 
 Out of scope:
 
@@ -68,7 +62,7 @@ Out of scope:
 - plugin marketplace
 - distributed cluster scheduling
 
-## Architecture Rules
+## Architecture Boundary
 
 Nodus owns:
 
@@ -77,20 +71,25 @@ Nodus owns:
 - checkpoints and waits
 - retries inside a run
 - resume continuation
-- tool orchestration
-- memory access from workflow code
-- memory context shaping and terminal memory-write intent planning
+- policy assessment
+- planning structure
+- approval shaping
+- result contracts
+- memory context shaping
+- terminal memory-write intent planning
 
 Host service owns:
 
 - API surface
 - auth and tenancy
 - persistent storage
-- approval persistence
+- approval persistence and identity
 - worker lifecycle
 - observability
-- risk policy enforcement
-- raw memory fetch/persist primitives for the workflow runtime boundary
+- tool execution
+- artifact persistence
+- hard security enforcement
+- raw memory fetch/persist primitives at the workflow runtime boundary
 
 ## Required Run States
 
@@ -138,7 +137,7 @@ Allowed scopes:
 - `subject`
 - `tenant`
 
-Important memory reads/writes must be visible in run history.
+Important memory reads and writes must be visible in run history.
 
 ### Approvals
 
@@ -150,21 +149,18 @@ Every approval request must include:
 - expiry/deadline
 - explicit reject path
 
-## First Workflow Shape
-
-1. intake
-2. classify or route
-3. recall memory
-4. execute tool steps
-5. request approval if required
-6. wait
-7. resume
-8. finalize
-9. persist outcome and memory
-
 ## Success Criteria
 
-V1 is successful when a task can:
+This repo is doing its job if it makes the real Nodus and Codex issues visible:
+
+- language ergonomics problems
+- workflow authoring traps
+- resume/durability edge cases
+- packaging or versioning mismatches
+- skill and documentation gaps
+- host/workflow boundary mistakes
+
+For the current vertical slice, success means a task can:
 
 - survive process interruption
 - pause at approval
@@ -172,4 +168,4 @@ V1 is successful when a task can:
 - retry safe steps
 - produce a complete audit trail
 
-If that works, the service has a valid core.
+If that works reliably, the slice is valid and the repo is generating useful feedback into the broader Nodus ecosystem.

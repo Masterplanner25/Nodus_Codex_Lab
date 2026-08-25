@@ -1,3 +1,3 @@
-from codexnodus_agent_service.api import app
+from nodus_codex_lab.api import app
 
 __all__ = ["app"]

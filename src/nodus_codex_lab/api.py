@@ -30,7 +30,7 @@ def _project_root() -> Path:
 
 
 service = AgentService(_project_root())
-app = FastAPI(title="CodexNodus Agent Service", version="0.1.0")
+app = FastAPI(title="Nodus Codex Lab", version="0.1.0")
 
 
 def _http_error(err: AgentServiceError, status_code: int) -> HTTPException:

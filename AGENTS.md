@@ -2,18 +2,18 @@
 
 ## Language
 
-This project uses **Nodus v4** (`nodus-lang 4.0.8`).
+This project uses **Nodus** (`nodus-lang 5.3.0` in the local venv as of August 25, 2026).
 
 Install: `pip install nodus-lang`
 
 ## Running scripts
 
 ```bash
-nodus run script.nd
-nodus run --time-limit 5000 script.nd
-nodus check script.nd
-nodus fmt script.nd
-nodus repl
+python -m nodus run script.nd
+python -m nodus run --time-limit 5000 script.nd
+python -m nodus check script.nd
+python -m nodus fmt script.nd
+python -m nodus repl
 ```
 
 ## Critical rules

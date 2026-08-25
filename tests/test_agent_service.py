@@ -8,8 +8,8 @@ import sys
 import gc
 from unittest.mock import patch
 
-from codexnodus_agent_service.models import ApprovalDecisionRequest, ExecutionPlan, MemoryRecord, SubmitTaskRequest, TenantPolicy
-from codexnodus_agent_service.service import AgentService, AgentServiceError
+from nodus_codex_lab.models import ApprovalDecisionRequest, ExecutionPlan, MemoryRecord, SubmitTaskRequest, TenantPolicy
+from nodus_codex_lab.service import AgentService, AgentServiceError
 
 
 class AgentServiceTests(unittest.TestCase):
@@ -371,7 +371,7 @@ class AgentServiceTests(unittest.TestCase):
             "working_tree_clean": True,
             "base_commit": "drifted_base",
         }
-        with patch("codexnodus_agent_service.service.inspect_repo", return_value=drifted_inspection):
+        with patch("nodus_codex_lab.service.inspect_repo", return_value=drifted_inspection):
             self._approve_run(run.run_id, approval_id)
 
         updated_run = self.service.get_run(run.run_id)
@@ -417,7 +417,7 @@ class AgentServiceTests(unittest.TestCase):
             ],
         }
 
-        with patch("codexnodus_agent_service.service.run_validation_commands", return_value=validation_result):
+        with patch("nodus_codex_lab.service.run_validation_commands", return_value=validation_result):
             self._approve_run(run.run_id, run.waiting_on.approval_id)
 
         updated_run = self.service.get_run(run.run_id)

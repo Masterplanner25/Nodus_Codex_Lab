@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from codexnodus_agent_service import api as api_module
-from codexnodus_agent_service.models import TenantPolicy
-from codexnodus_agent_service.service import AgentService
+from nodus_codex_lab import api as api_module
+from nodus_codex_lab.models import TenantPolicy
+from nodus_codex_lab.service import AgentService
 
 
 class AgentServiceApiTests(unittest.TestCase):
@@ -259,7 +259,7 @@ class AgentServiceApiTests(unittest.TestCase):
                 }
             ],
         }
-        with patch("codexnodus_agent_service.service.run_validation_commands", return_value=validation_result):
+        with patch("nodus_codex_lab.service.run_validation_commands", return_value=validation_result):
             approval_response = self.client.post(
                 f"/runs/{run_id}/approve",
                 json={

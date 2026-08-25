@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "codexnodus-agent-service"
+name = "nodus-codex-lab"
 version = "0.1.0"
-description = "Workflow-native agent service — Nodus as the durable execution layer"
+description = "A lab repo for testing whether Codex can work effectively in Nodus"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

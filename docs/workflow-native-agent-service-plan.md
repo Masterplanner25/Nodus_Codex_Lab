@@ -13,8 +13,8 @@ Build a small agent service where Nodus is the durable execution layer for long-
 Current implementation note:
 
 - this document is now a planning and architecture-history reference, not the shipped V1 contract
-- the current source of truth for the shipped `repo_change_request` slice is [docs/repo-change-request-api-contract.md](/C:/dev/codexnodus/docs/repo-change-request-api-contract.md)
-- the current workflow boundary for the shipped slice is captured in [docs/repo-change-request-workflow-spec.md](/C:/dev/codexnodus/docs/repo-change-request-workflow-spec.md)
+- the current source of truth for the shipped `repo_change_request` slice is [docs/repo-change-request-api-contract.md](repo-change-request-api-contract.md)
+- the current workflow boundary for the shipped slice is captured in [docs/repo-change-request-workflow-spec.md](repo-change-request-workflow-spec.md)
 - generic non-approval resume and external memory backend integration remain deferred
 
 The first release should prove one thing: Nodus can own durable agent execution better than an ad hoc Python workflow.

@@ -91,7 +91,8 @@ class AgentServiceTests(unittest.TestCase):
     def _seed_memory(self, *, scope_type: str, scope_key: str, path: str, kind: str, content: dict[str, object]) -> None:
         now = datetime.now(UTC)
         memory = MemoryRecord(
-            memory_id=self.service._stable_memory_id(scope_type, scope_key, path),
+            memory_id=self.service._stable_memory_id("tenant_acme", scope_type, scope_key, path),
+            tenant_id="tenant_acme",
             scope_type=scope_type,
             scope_key=scope_key,
             path=path,
@@ -173,13 +174,13 @@ class AgentServiceTests(unittest.TestCase):
                 "agent/repo_change_request/playbooks/repo_123",
             ],
         )
-        run_memories = self.service.store.list_memories("run", run.run_id, path_prefix="outcome/")
+        run_memories = self.service.store.list_memories("run", run.run_id, tenant_id="tenant_acme", path_prefix="outcome/")
         self.assertEqual(len(run_memories), 1)
         self.assertEqual(run_memories[0].content["status"], "completed")
-        subject_memories = self.service.store.list_memories("subject", "service-a:webhooks", path_prefix="outcomes/")
+        subject_memories = self.service.store.list_memories("subject", "service-a:webhooks", tenant_id="tenant_acme", path_prefix="outcomes/")
         self.assertEqual(subject_memories[0].path, "outcomes/latest")
         self.assertEqual(subject_memories[0].content["run_id"], run.run_id)
-        agent_memories = self.service.store.list_memories("agent", "repo_change_request", path_prefix="playbooks/")
+        agent_memories = self.service.store.list_memories("agent", "repo_change_request", tenant_id="tenant_acme", path_prefix="playbooks/")
         self.assertTrue(any(item.path == "playbooks/repo_123" for item in agent_memories))
 
         final_events = self.service.list_events(run.run_id)

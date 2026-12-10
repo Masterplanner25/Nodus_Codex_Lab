@@ -79,6 +79,8 @@ class WaitingOn(BaseModel):
 
 class MemoryRecord(BaseModel):
     memory_id: str
+    # None on a record written before memory was kept per tenant; nobody is shown it.
+    tenant_id: str | None = None
     scope_type: MemoryScope
     scope_key: str
     path: str

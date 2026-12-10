@@ -57,50 +57,41 @@ Most of the reasoning-heavy behavior has already been pushed into the Nodus work
 
 ## Local Setup
 
-Requires Python 3.10+.
-
-Install dependencies in a virtual environment:
+Requires Python 3.11 or newer and Nodus 6.6.1 or newer.
 
 ```powershell
+git clone https://github.com/Masterplanner25/Nodus_Codex_Lab.git
+cd Nodus_Codex_Lab
 python -m venv venv
-.\venv\Scripts\python -m pip install -U pip
-.\venv\Scripts\python -m pip install -e .[dev]
+.\venv\Scripts\python -m pip install -e ".[dev,server]"
 ```
 
-Install or upgrade Nodus explicitly if needed:
+Run the service:
 
 ```powershell
-.\venv\Scripts\python -m pip install --upgrade nodus-lang
+.\venv\Scripts\python -m uvicorn main:app --port 8000
 ```
 
-Use the module form for CLI commands in this environment:
+It answers on loopback only, and has no login: see [SECURITY.md](SECURITY.md). Out of the
+box there is one tenant, `tenant_acme`, which may change files in this repository.
 
-```powershell
-.\venv\Scripts\python -m nodus check workflows\repo_change_request_v1.nd
-.\venv\Scripts\python -m nodus run script.nd
-```
-
-The `nodus.exe` launcher may be blocked by local application control on some Windows setups, while `python -m nodus ...` still works.
+Use `python -m nodus` for CLI commands. The `nodus.exe` launcher may be blocked by local
+application control on some Windows setups.
 
 ## Verification
 
-Workflow check:
-
 ```powershell
 .\venv\Scripts\python -m nodus check workflows\repo_change_request_v1.nd
+.\venv\Scripts\python -m pytest -q
 ```
 
-Tests:
+CI runs both on every pull request, against the latest nodus-lang on PyPI.
 
-```powershell
-$env:PYTHONPATH='src'
-.\venv\Scripts\python -m unittest tests.test_agent_service tests.test_agent_service_api -v
-```
+## What Is Still A Placeholder
 
-As of August 25, 2026, the current repo state passes:
-
-- workflow check for `workflows/repo_change_request_v1.nd`
-- `35/35` service and API tests
+The workflow plans a change, waits for approval and shapes the result. Its `apply_change` and
+`validate_change` steps return placeholders: the host writes the files and runs the validation
+commands after the workflow has finished.
 
 ## What Success Looks Like
 
@@ -126,3 +117,8 @@ The repo is closer to:
 - a feedback loop from real Codex use back into the Nodus ecosystem
 
 The repo purpose stays the same even if the surrounding implementation evolves.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) to report a
+vulnerability. MIT, see [LICENSE](LICENSE).

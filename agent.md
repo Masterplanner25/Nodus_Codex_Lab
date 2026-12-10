@@ -13,7 +13,7 @@ It is not primarily a product repo. It is a proving ground for:
 - host/runtime boundary design
 - Codex skill, docs, and ecosystem feedback
 
-This file is the short working contract. The broader planning context lives in [docs/workflow-native-agent-service-plan.md](/C:/dev/codexnodus/docs/workflow-native-agent-service-plan.md).
+This file is the short working contract. The broader planning context lives in [docs/workflow-native-agent-service-plan.md](docs/workflow-native-agent-service-plan.md).
 
 ## Current Slice
 
@@ -31,8 +31,8 @@ It proves one narrow path:
 
 The detailed current specs live in:
 
-- [docs/repo-change-request-workflow-spec.md](/C:/dev/codexnodus/docs/repo-change-request-workflow-spec.md)
-- [docs/repo-change-request-api-contract.md](/C:/dev/codexnodus/docs/repo-change-request-api-contract.md)
+- [docs/repo-change-request-workflow-spec.md](docs/repo-change-request-workflow-spec.md)
+- [docs/repo-change-request-api-contract.md](docs/repo-change-request-api-contract.md)
 
 ## Contract Notes
 

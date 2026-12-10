@@ -37,7 +37,7 @@ class AgentServiceApiTests(unittest.TestCase):
         self.service = service
         self.service_patcher = patch.object(api_module, "service", self.service)
         self.service_patcher.start()
-        self.client = TestClient(api_module.app)
+        self.client = TestClient(api_module.app, base_url="http://localhost")
 
     def _policy(self, tenant_id: str, **overrides: object) -> TenantPolicy:
         base = {

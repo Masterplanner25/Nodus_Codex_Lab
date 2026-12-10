@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import json
-import os
 from pathlib import Path
 from pathlib import PurePosixPath
-import shlex
 import sys
+import threading
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -37,7 +36,15 @@ from .models import (
     ToolInvocationListResponse,
     WaitingOn,
 )
-from .repo_tools import RepoToolError, apply_writes, inspect_repo, run_validation_commands, write_artifact_json
+from .repo_tools import (
+    RepoToolError,
+    apply_writes,
+    inspect_repo,
+    is_protected,
+    run_validation_commands,
+    split_command,
+    write_artifact_json,
+)
 from .store import SqliteBackedStore
 from .workflow_runtime import WorkflowRuntime
 
@@ -51,14 +58,14 @@ class AgentServiceError(Exception):
 
 
 class AgentService:
-    disallowed_path_segments = {".git", ".nodus", ".venv", "venv", "__pycache__"}
-
     def __init__(self, project_root: Path, tenant_policies: dict[str, TenantPolicy] | None = None) -> None:
         self.project_root = project_root
         self.store = SqliteBackedStore(project_root / ".nodus" / "agent_service" / "store.sqlite3")
         self.runtime = WorkflowRuntime(project_root, project_root / "workflows" / "repo_change_request_v1.nd")
         self.artifacts_root = project_root / ".nodus" / "agent_service" / "artifacts"
         self.tenant_policies = tenant_policies or self._default_tenant_policies()
+        # One decision at a time: "still pending? then record it" has to be one step.
+        self._decision_lock = threading.Lock()
 
     def _now(self) -> datetime:
         return datetime.now(UTC)
@@ -70,7 +77,7 @@ class AgentService:
         default_policy = TenantPolicy(
             tenant_id="tenant_acme",
             workspace_roots=[str(self.project_root.resolve())],
-            allowed_branches=["main"],
+            allowed_branches=["main", "master"],
             allowed_validation_modules=["py_compile", "pytest", "unittest"],
             allowed_validation_executables=["pytest"],
             readable_memory_scopes=["run", "subject", "agent", "tenant"],
@@ -93,7 +100,11 @@ class AgentService:
         resolved_repo = Path(repo_path).resolve()
         for workspace_root in policy.workspace_roots:
             resolved_root = Path(workspace_root).resolve()
-            if os.path.commonpath([str(resolved_root), str(resolved_repo)]) == str(resolved_root):
+            if not resolved_repo.is_relative_to(resolved_root):
+                continue
+            # Not a folder inside .git or a virtual environment either, where every
+            # file would pass the checks on a path relative to it.
+            if not any(is_protected(part) for part in resolved_repo.relative_to(resolved_root).parts):
                 return
         raise AgentServiceError(
             "tenant_repo_access_denied",
@@ -120,8 +131,9 @@ class AgentService:
                 },
             )
 
-    def _stable_memory_id(self, scope_type: str, scope_key: str, path: str) -> str:
-        return f"mem_{uuid5(NAMESPACE_URL, f'{scope_type}:{scope_key}:{path}').hex[:12]}"
+    def _stable_memory_id(self, tenant_id: str, scope_type: str, scope_key: str, path: str) -> str:
+        key = json.dumps([tenant_id, scope_type, scope_key, path])
+        return f"mem_{uuid5(NAMESPACE_URL, key).hex[:12]}"
 
     def _append_event(self, run_id: str, event_type: str, *, step: str | None = None, data: dict[str, Any] | None = None) -> None:
         category, _, action = event_type.partition(".")
@@ -284,8 +296,10 @@ class AgentService:
         self._assert_memory_scope_allowed(request.tenant_id, "subject", access="read")
         self._assert_memory_scope_allowed(request.tenant_id, "agent", access="read")
         subject_id = request.input.subject_id or request.input.repo_id
-        subject_records = self.store.list_memories("subject", subject_id, path_prefix="outcomes/")
-        agent_records = self.store.list_memories("agent", "repo_change_request", path_prefix="playbooks/")
+        subject_records = self.store.list_memories("subject", subject_id, tenant_id=request.tenant_id, path_prefix="outcomes/")
+        agent_records = self.store.list_memories(
+            "agent", "repo_change_request", tenant_id=request.tenant_id, path_prefix="playbooks/"
+        )
         return {
             "subject_id": subject_id,
             "subject_records": [record.model_dump(mode="json") for record in subject_records[:5]],
@@ -307,7 +321,8 @@ class AgentService:
         self._assert_memory_scope_allowed(tenant_id, scope_type, access="write")
         now = self._now()
         memory = MemoryRecord(
-            memory_id=self._stable_memory_id(scope_type, scope_key, path),
+            memory_id=self._stable_memory_id(tenant_id, scope_type, scope_key, path),
+            tenant_id=tenant_id,
             scope_type=scope_type,
             scope_key=scope_key,
             path=path,
@@ -456,6 +471,16 @@ class AgentService:
                 {"branch": branch, "allowed_branches": sorted(policy.allowed_branches), "tenant_id": tenant_id},
             )
 
+    def _validate_checked_out_branch(self, branch: str, inspection: dict[str, Any]) -> None:
+        """The branch asked for has to be the one a write would land on."""
+        actual = inspection.get("branch", branch)
+        if inspection.get("git_available") and actual != branch:
+            raise AgentServiceError(
+                "branch_policy_denied",
+                "The repository does not have the requested branch checked out.",
+                {"branch": branch, "checked_out": actual},
+            )
+
     def _normalize_repo_relative_path(self, relative_path: str) -> str:
         normalized = relative_path.replace("\\", "/").strip()
         if not normalized:
@@ -484,17 +509,25 @@ class AgentService:
                 "Execution plan file paths cannot traverse directories.",
                 {"path": relative_path},
             )
-        if any(part.startswith(".") or part in self.disallowed_path_segments for part in parts):
+        if any(is_protected(part) for part in parts):
             raise AgentServiceError(
                 "file_policy_denied",
                 "Execution plan file path targets a disallowed path class.",
                 {"path": relative_path},
             )
-        return normalized
+        return path.as_posix()
 
     def _validate_file_policy(self, request: SubmitTaskRequest, plan: ExecutionPlan) -> None:
         normalized_allowed = [self._normalize_repo_relative_path(path) for path in plan.allowed_files]
         normalized_write_paths = [self._normalize_repo_relative_path(path) for path in plan.proposed_writes.keys()]
+        if not normalized_write_paths:
+            raise AgentServiceError("file_policy_denied", "Execution plan proposes no writes.")
+        if len(set(normalized_write_paths)) != len(normalized_write_paths):
+            raise AgentServiceError(
+                "file_policy_denied",
+                "Execution plan writes the same file twice.",
+                {"proposed_write_paths": sorted(normalized_write_paths)},
+            )
         if sorted(normalized_allowed) != sorted(normalized_write_paths):
             raise AgentServiceError(
                 "file_policy_denied",
@@ -515,36 +548,10 @@ class AgentService:
                         "allowed_files": sorted(normalized_allowed),
                     },
                 )
-        plan.allowed_files = normalized_allowed
+        plan.allowed_files = sorted(normalized_allowed)
         plan.proposed_writes = {
             self._normalize_repo_relative_path(path): content for path, content in plan.proposed_writes.items()
         }
-
-    @staticmethod
-    def _split_validation_command(command: str) -> list[str]:
-        """Split a validation command into argv, tolerating spaces in the interpreter path.
-
-        `shlex.split(..., posix=False)` breaks an unquoted Windows interpreter
-        path on its spaces, so `C:\\Program Files\\Python\\python.exe -m pytest`
-        yields `argv[0] == "C:\\Program"` and the policy check resolves the
-        executable name to "program". Every Python-based validation command is
-        then denied on any machine whose interpreter lives under a path with a
-        space — which on Windows is the common case, not the edge case.
-
-        Handle it by recognising the running interpreter's own path as a prefix
-        (quoted or bare) before falling back to a plain split, and by stripping
-        the surrounding quotes shlex leaves on a quoted argv[0].
-        """
-        stripped = command.strip()
-        exe = sys.executable
-        for candidate in (f'"{exe}"', exe):
-            if stripped.lower().startswith(candidate.lower()):
-                rest = stripped[len(candidate):].strip()
-                return [exe, *shlex.split(rest, posix=False)] if rest else [exe]
-        argv = shlex.split(stripped, posix=False)
-        if argv:
-            argv[0] = argv[0].strip('"')
-        return argv
 
     def _validate_validation_command_policy(self, tenant_id: str, plan: ExecutionPlan) -> None:
         policy = self._tenant_policy(tenant_id)
@@ -555,15 +562,24 @@ class AgentService:
                     "Validation command uses a disallowed shell control operator.",
                     {"command": command},
                 )
-            argv = self._split_validation_command(command)
+            try:
+                argv = split_command(command)
+            except ValueError as err:
+                raise AgentServiceError(
+                    "validation_policy_denied",
+                    f"Validation command cannot be parsed: {err}.",
+                    {"command": command},
+                ) from err
             if not argv:
                 raise AgentServiceError(
                     "validation_policy_denied",
                     "Validation command cannot be empty.",
                     {"command": command},
                 )
-            executable = Path(argv[0]).name.lower()
+            # A name to look up on PATH, or this interpreter. The last part of any other
+            # path says nothing about the program it names.
             current_python = Path(sys.executable).name.lower()
+            executable = current_python if argv[0] == sys.executable else argv[0].lower()
             allowed_executables = set(policy.allowed_validation_executables)
             allowed_modules = set(policy.allowed_validation_modules)
             if executable in allowed_executables:
@@ -625,6 +641,8 @@ class AgentService:
             "not a directory",
             "escapes repository root",
             "no proposed writes",
+            "protected",
+            "could not",
         ]
         if any(marker in text for marker in terminal_markers):
             return "terminal"
@@ -670,6 +688,7 @@ class AgentService:
                 "Execution plan allowed_files must exactly match proposed_writes keys.",
                 {"run_id": run.run_id, "allowed_files": allowed_files, "proposed_files": proposed_files},
             )
+        self._validate_checked_out_branch(str(run.metadata["branch"]), inspection)
         inspected_files = inspection.get("candidate_files", [])
         if isinstance(inspected_files, list) and sorted(str(item) for item in inspected_files) != allowed_files:
             raise AgentServiceError(
@@ -724,13 +743,10 @@ class AgentService:
         self,
         run_id: str,
         request: SubmitTaskRequest,
-        inspection: dict[str, Any] | None = None,
+        plan: ExecutionPlan,
         memory_sources: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         subject_id = request.input.subject_id or request.input.repo_id
-        plan = self._normalize_execution_plan(request, inspection)
-        target_files = plan.allowed_files or ["README.md"]
-        base_commit = plan.expected_base_commit or "base_commit_placeholder"
         return {
             "task_type": request.task_type,
             "run_id": run_id,
@@ -741,8 +757,8 @@ class AgentService:
             "requester_id": request.input.requester_id,
             "subject_id": subject_id,
             "risk_tolerance": request.input.risk_tolerance,
-            "base_commit": base_commit,
-            "target_files": target_files,
+            "base_commit": plan.expected_base_commit,
+            "target_files": list(plan.allowed_files),
             "validation_commands": list(plan.validation_commands),
             "tenant_policy": self._tenant_policy(request.tenant_id).model_dump(mode="json"),
             "memory_sources": memory_sources
@@ -764,7 +780,7 @@ class AgentService:
         relative_name = ref.removeprefix(prefix)
         resolved = (self.artifacts_root / run_id / relative_name).resolve()
         expected_root = (self.artifacts_root / run_id).resolve()
-        if os.path.commonpath([str(expected_root), str(resolved)]) != str(expected_root):
+        if not resolved.is_relative_to(expected_root):
             raise AgentServiceError(
                 "artifact_ref_invalid",
                 "Artifact ref resolves outside the run artifact root.",
@@ -957,6 +973,7 @@ class AgentService:
         )
 
     def _inspect_request_repo(self, request: SubmitTaskRequest) -> dict[str, Any]:
+        self.assert_repo_path_allowed(request.tenant_id, request.input.repo_path)
         plan = self._normalize_execution_plan(request)
         self._enforce_request_policy(request, plan)
         try:
@@ -965,9 +982,10 @@ class AgentService:
                 plan.allowed_files,
                 plan.proposed_writes,
             )
-            return inspection
         except RepoToolError as err:
             raise AgentServiceError("repo_inspection_failed", str(err), {"repo_path": request.input.repo_path}) from err
+        self._validate_checked_out_branch(request.input.branch, inspection)
+        return inspection
 
     def _execute_repo_change(self, run: RunRecord) -> tuple[dict[str, Any], dict[str, Any], list[RunArtifactRecord]]:
         repo_path = str(run.metadata["repo_path"])
@@ -988,6 +1006,7 @@ class AgentService:
         }
         self._append_event(run.run_id, "tool.started", step="inspect_repo", data={"tool_name": "repo.inspect"})
         inspect_started_at = self._now()
+        self.assert_repo_path_allowed(str(run.metadata["tenant_id"]), repo_path)
         try:
             inspection = inspect_repo(repo_path, list(plan.allowed_files), proposed_writes)
         except RepoToolError as err:
@@ -1181,7 +1200,7 @@ class AgentService:
                 "repo_path": request.input.repo_path,
                 "branch": request.input.branch,
                 "requester_id": request.input.requester_id,
-                "base_commit": execution_plan.expected_base_commit or "base_commit_placeholder",
+                "base_commit": execution_plan.expected_base_commit,
                 "subject_id": request.input.subject_id or request.input.repo_id,
                 "target_files": execution_plan.allowed_files or inspection.get("candidate_files", []),
                 "execution_plan": execution_plan.model_dump(mode="json"),
@@ -1221,7 +1240,7 @@ class AgentService:
         self._append_event(run.run_id, "tool.completed", step="inspect_repo", data=inspection)
 
         memory_sources = self._load_memory_sources(request)
-        runtime_result = self.runtime.start_repo_change_request(self._workflow_input(run.run_id, request, inspection, memory_sources))
+        runtime_result = self.runtime.start_repo_change_request(self._workflow_input(run.run_id, request, execution_plan, memory_sources))
         if not runtime_result.get("ok"):
             run.status = "failed_terminal"
             run.last_error = str(runtime_result.get("error") or runtime_result.get("errors") or "workflow execution failed")
@@ -1336,7 +1355,9 @@ class AgentService:
         items: list[MemoryRecord] = []
         seen: set[str] = set()
         for current_scope_type, scope_key, path_prefix in scope_queries:
-            for record in self.store.list_memories(current_scope_type, scope_key, path_prefix=path_prefix):
+            for record in self.store.list_memories(
+                current_scope_type, scope_key, tenant_id=tenant_id, path_prefix=path_prefix
+            ):
                 if record.memory_id in seen:
                     continue
                 seen.add(record.memory_id)
@@ -1405,6 +1426,9 @@ class AgentService:
         if not runtime_result.get("ok"):
             run.status = "failed_terminal"
             run.last_error = str(runtime_result.get("error") or "workflow resume failed")
+            run.waiting_on = None
+            run.metadata["result_summary"] = run.last_error
+            run.result = self._execution_result(run)
             run.updated_at = self._now()
             self.store.save_run(run)
             self._append_event(run.run_id, "run.failed_terminal", data={"error": run.last_error})
@@ -1432,7 +1456,12 @@ class AgentService:
 
         try:
             apply_result, validation_result, artifacts = self._execute_repo_change(run)
-        except AgentServiceError as err:
+        except Exception as raised:
+            # Anything else that went wrong ends the run too. Left alone it would stay
+            # "resuming" for good, with its approval used up.
+            err = raised if isinstance(raised, AgentServiceError) else AgentServiceError(
+                "execution_failed", f"{type(raised).__name__}: {raised}"
+            )
             retry_class = str(err.details.get("retry_class", "terminal"))
             run.status = self._tool_status_from_retry_class(retry_class)
             run.last_error = err.message
@@ -1500,6 +1529,27 @@ class AgentService:
         self._append_event(run.run_id, terminal_event, data={"graph_id": run.nodus_graph_id, "status": run.status})
 
     def decide_approval(self, run_id: str, payload: ApprovalDecisionRequest, *, decision: str) -> ApprovalDecisionResponse:
+        with self._decision_lock:
+            run, approval = self._record_decision(run_id, payload, decision)
+        if approval.status == "expired":
+            self._resume_with_decision(run, approval, "expire")
+            raise AgentServiceError(
+                "approval_expired",
+                "Approval request has expired and cannot resume execution.",
+                {"approval_id": approval.approval_id, "run_id": run_id},
+            )
+        self._resume_with_decision(run, approval, decision)
+        return ApprovalDecisionResponse(
+            run_id=run_id,
+            approval_id=approval.approval_id,
+            decision=decision,
+            status="accepted",
+            resume_started=True,
+        )
+
+    def _record_decision(
+        self, run_id: str, payload: ApprovalDecisionRequest, decision: str
+    ) -> tuple[RunRecord, ApprovalRequestRecord]:
         run = self.get_run(run_id)
         approval = self.get_approval(payload.approval_id)
         if approval.run_id != run_id:
@@ -1521,13 +1571,7 @@ class AgentService:
                 {"approval_id": approval.approval_id, "status": approval.status},
             )
         if self._approval_is_expired(approval):
-            approval = self._mark_approval_expired(run, approval)
-            self._resume_with_decision(run, approval, "expire")
-            raise AgentServiceError(
-                "approval_expired",
-                "Approval request has expired and cannot resume execution.",
-                {"approval_id": approval.approval_id, "run_id": run_id},
-            )
+            return run, self._mark_approval_expired(run, approval)
         if decision == "approve":
             plan = self._execution_plan_from_metadata(run)
             self._verify_approval_matches_plan(approval, plan)
@@ -1540,14 +1584,7 @@ class AgentService:
         self.store.save_approval(approval)
         event_name = "approval.approved" if decision == "approve" else "approval.rejected"
         self._append_event(run_id, event_name, step="request_write_approval", data={"approval_id": approval.approval_id})
-        self._resume_with_decision(run, approval, decision)
-        return ApprovalDecisionResponse(
-            run_id=run_id,
-            approval_id=approval.approval_id,
-            decision=decision,
-            status="accepted",
-            resume_started=True,
-        )
+        return run, approval
 
     def list_artifacts(self, run_id: str) -> ArtifactListResponse:
         self.get_run(run_id)

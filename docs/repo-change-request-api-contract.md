@@ -113,7 +113,7 @@ Submit a new repository change request.
 
 - `400` invalid payload
 - `401` missing tenant header
-- `403` tenant mismatch, missing tenant policy, or repo path outside the allowed tenant workspace roots
+- `403` tenant mismatch, missing tenant policy, or repo path outside the allowed tenant workspace roots or inside a protected directory such as `.git`
 - idempotency-key support is deferred
 
 ## Current V1 Policy

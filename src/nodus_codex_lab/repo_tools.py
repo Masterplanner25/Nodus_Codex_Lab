@@ -2,16 +2,55 @@ from __future__ import annotations
 
 import difflib
 import json
-import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import time
 from typing import Any
 
 
+#: How long one validation command may run.
+VALIDATION_TIMEOUT_SECONDS = 600
+
+#: Directories no change may write into, besides any that starts with a dot.
+PROTECTED_DIRECTORIES = frozenset({"venv", "__pycache__"})
+
+
 class RepoToolError(Exception):
     pass
+
+
+def is_protected(part: str) -> bool:
+    """Whether a path component is off limits: git's or the runtime's own files.
+
+    Compared as Windows would: it ignores case and trailing dots and spaces.
+    """
+    return part.startswith(".") or part.casefold().rstrip(". ") in PROTECTED_DIRECTORIES
+
+
+def split_command(command: str) -> list[str]:
+    """Split a validation command into argv, tolerating spaces in the interpreter path.
+
+    `shlex.split(..., posix=False)` breaks an unquoted Windows interpreter
+    path on its spaces, so `C:\\Program Files\\Python\\python.exe -m pytest`
+    yields `argv[0] == "C:\\Program"`. So recognise the running interpreter's own
+    path as a prefix (quoted or bare) first, and otherwise strip the quotes shlex
+    leaves on a quoted argv[0].
+
+    The policy check and the code that runs the command both use this, so what is
+    checked is what runs.
+    """
+    stripped = command.strip()
+    exe = sys.executable
+    for candidate in (f'"{exe}"', exe):
+        rest = stripped[len(candidate):]
+        if stripped.lower().startswith(candidate.lower()) and (not rest or rest[0].isspace()):
+            return [exe, *shlex.split(rest, posix=False)]
+    argv = shlex.split(stripped, posix=False)
+    if argv:
+        argv[0] = argv[0].strip('"')
+    return argv
 
 
 def _safe_repo_root(repo_path: str) -> Path:
@@ -25,9 +64,25 @@ def _safe_repo_root(repo_path: str) -> Path:
 
 def _safe_target_path(repo_root: Path, relative_path: str) -> Path:
     target = (repo_root / relative_path).resolve()
-    if os.path.commonpath([str(repo_root), str(target)]) != str(repo_root):
+    if target == repo_root or not target.is_relative_to(repo_root):
         raise RepoToolError(f"Target path escapes repository root: {relative_path}")
+    # On the resolved path: a link, or a Windows short name such as GIT~1, can
+    # spell a protected directory another way.
+    if any(is_protected(part) for part in target.relative_to(repo_root).parts):
+        raise RepoToolError(f"Target path is protected: {relative_path}")
     return target
+
+
+def _git(repo_root: Path, *args: str) -> str | None:
+    """What a git command prints, or None if it fails."""
+    try:
+        proc = subprocess.run(
+            ["git", *args], cwd=repo_root, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", check=False,
+        )
+    except OSError:
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
 
 
 def inspect_repo(repo_path: str, target_files: list[str], proposed_writes: dict[str, str]) -> dict[str, Any]:
@@ -45,29 +100,16 @@ def inspect_repo(repo_path: str, target_files: list[str], proposed_writes: dict[
         )
 
     git_head = None
+    git_branch = None
     working_tree_clean = True
-    git_available = False
-    git_dir = repo_root / ".git"
-    if git_dir.exists():
-        git_available = True
-        head_result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if head_result.returncode == 0:
-            git_head = head_result.stdout.strip()
-        status_result = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if status_result.returncode == 0:
-            working_tree_clean = status_result.stdout.strip() == ""
+    git_available = _git(repo_root, "rev-parse", "--git-dir") is not None
+    if git_available:
+        git_head = _git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD")
+        git_branch = _git(repo_root, "symbolic-ref", "--quiet", "--short", "HEAD")
+        working_tree_clean = _git(repo_root, "status", "--porcelain") == ""
+    elif any((folder / ".git").exists() for folder in (repo_root, *repo_root.parents)):
+        # Not knowing the branch must not read as there being none to check.
+        raise RepoToolError(f"git could not read the repository: {repo_path}")
 
     return {
         "candidate_files": candidate_files,
@@ -75,6 +117,7 @@ def inspect_repo(repo_path: str, target_files: list[str], proposed_writes: dict[
         "git_available": git_available,
         "working_tree_clean": working_tree_clean,
         "base_commit": git_head,
+        "branch": git_branch,
     }
 
 
@@ -83,26 +126,54 @@ def apply_writes(repo_path: str, writes: dict[str, str]) -> dict[str, Any]:
     if not writes:
         raise RepoToolError("No proposed writes were provided.")
 
-    changed_files: list[str] = []
+    # Read everything first, so that a file that cannot be read stops the change
+    # before any of it is made.
+    targets: dict[str, tuple[Path, bytes | None]] = {}
+    for relative_path in writes:
+        target = _safe_target_path(repo_root, relative_path)
+        try:
+            targets[relative_path] = (target, target.read_bytes() if target.exists() else None)
+        except OSError as err:
+            raise RepoToolError(f"Could not read {relative_path}: {err}") from err
+
     diffs: list[str] = []
     for relative_path, new_content in writes.items():
-        target = _safe_target_path(repo_root, relative_path)
-        old_content = target.read_text(encoding="utf-8") if target.exists() else ""
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(new_content, encoding="utf-8")
-        changed_files.append(relative_path)
-        diff_lines = difflib.unified_diff(
+        old_content = (targets[relative_path][1] or b"").decode("utf-8", "replace")
+        diffs.append("".join(difflib.unified_diff(
             old_content.splitlines(keepends=True),
             new_content.splitlines(keepends=True),
             fromfile=f"a/{relative_path}",
             tofile=f"b/{relative_path}",
-        )
-        diffs.append("".join(diff_lines))
+        )))
+
+    started: list[str] = []
+    try:
+        for relative_path, new_content in writes.items():
+            target = targets[relative_path][0]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            started.append(relative_path)
+            # Bytes: text mode would turn every newline into CRLF on Windows, which
+            # is not what was approved.
+            target.write_bytes(new_content.encode("utf-8"))
+    except (OSError, UnicodeEncodeError) as err:
+        _undo([targets[path] for path in started])
+        raise RepoToolError(f"Could not write {relative_path}, so no file was changed: {err}") from err
 
     return {
-        "changed_files": changed_files,
+        "changed_files": list(writes),
         "diff_patch": "".join(diffs),
     }
+
+
+def _undo(targets: list[tuple[Path, bytes | None]]) -> None:
+    for target, old in targets:
+        try:
+            if old is not None:
+                target.write_bytes(old)
+            elif target.is_file():
+                target.unlink()
+        except OSError:
+            pass  # the write that failed, which is why this is running
 
 
 def run_validation_commands(repo_path: str, commands: list[str]) -> dict[str, Any]:
@@ -111,13 +182,16 @@ def run_validation_commands(repo_path: str, commands: list[str]) -> dict[str, An
     for command in commands:
         started = time.perf_counter()
         try:
-            argv = shlex.split(command, posix=False)
             proc = subprocess.run(
-                argv,
+                split_command(command),
                 cwd=repo_root,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
+                timeout=VALIDATION_TIMEOUT_SECONDS,
             )
             latency_ms = int((time.perf_counter() - started) * 1000)
             status = "succeeded" if proc.returncode == 0 else "failed_terminal"
@@ -134,7 +208,7 @@ def run_validation_commands(repo_path: str, commands: list[str]) -> dict[str, An
             )
             if proc.returncode != 0:
                 return {"status": "failed_terminal", "checks": results}
-        except FileNotFoundError as err:
+        except (OSError, ValueError) as err:
             latency_ms = int((time.perf_counter() - started) * 1000)
             results.append(
                 {
@@ -156,13 +230,18 @@ def run_validation_commands(repo_path: str, commands: list[str]) -> dict[str, An
                     "status": "failed_retryable",
                     "retry_class": "transient",
                     "exit_code": None,
-                    "stdout": err.stdout or "",
-                    "stderr": err.stderr or str(err),
+                    "stdout": _text(err.stdout),
+                    "stderr": _text(err.stderr) or str(err),
                     "latency_ms": latency_ms,
                 }
             )
             return {"status": "failed_retryable", "checks": results}
     return {"status": "passed", "checks": results}
+
+
+def _text(output: str | bytes | None) -> str:
+    """A timed-out command's output, which Python gives as bytes on some platforms."""
+    return output.decode("utf-8", "replace") if isinstance(output, bytes) else output or ""
 
 
 def write_artifact_json(path: Path, payload: dict[str, Any]) -> None:

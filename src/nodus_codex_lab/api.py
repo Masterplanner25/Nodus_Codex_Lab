@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Query
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .models import (
     ApprovalDecisionRequest,
@@ -31,6 +33,12 @@ def _project_root() -> Path:
 
 service = AgentService(_project_root())
 app = FastAPI(title="Nodus Codex Lab", version="0.1.0")
+# There is no login, so this is for loopback only. A web page can reach loopback too, by
+# pointing its own name at 127.0.0.1; its requests then carry that name as the host.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=os.environ.get("NODUS_CODEX_LAB_HOSTS", "127.0.0.1,localhost").split(","),
+)
 
 
 def _http_error(err: AgentServiceError, status_code: int) -> HTTPException:
@@ -55,7 +63,6 @@ def _assert_tenant_match(expected_tenant_id: str, actual_tenant_id: str, *, reso
                 "Tenant is not authorized to access this resource.",
                 {
                     "tenant_id": actual_tenant_id,
-                    "expected_tenant_id": expected_tenant_id,
                     "resource_type": resource_type,
                     "resource_id": resource_id,
                 },
@@ -69,7 +76,6 @@ def post_tasks(payload: SubmitTaskRequest, x_tenant_id: str | None = Header(defa
     try:
         tenant_id = _tenant_header(x_tenant_id)
         _assert_tenant_match(payload.tenant_id, tenant_id, resource_type="task_submission", resource_id=payload.task_type)
-        service.assert_repo_path_allowed(tenant_id, payload.input.repo_path)
         return service.submit_task(payload)
     except AgentServiceError as err:
         status_code = 403 if err.code in {"tenant_access_denied", "tenant_repo_access_denied", "tenant_policy_not_found"} else 400

@@ -259,7 +259,9 @@ class SqliteBackedStore:
             )
         return memory
 
-    def list_memories(self, scope_type: str, scope_key: str, *, path_prefix: str | None = None) -> list[MemoryRecord]:
+    def list_memories(
+        self, scope_type: str, scope_key: str, *, tenant_id: str, path_prefix: str | None = None
+    ) -> list[MemoryRecord]:
         query = "SELECT payload_json FROM memories WHERE scope_type = ? AND scope_key = ?"
         params: list[str] = [scope_type, scope_key]
         if path_prefix is not None:
@@ -268,4 +270,5 @@ class SqliteBackedStore:
         query += " ORDER BY updated_at DESC"
         with self._lock, self._connect() as conn:
             rows = conn.execute(query, tuple(params)).fetchall()
-        return [MemoryRecord.model_validate_json(row["payload_json"]) for row in rows]
+        items = [MemoryRecord.model_validate_json(row["payload_json"]) for row in rows]
+        return [item for item in items if item.tenant_id == tenant_id]

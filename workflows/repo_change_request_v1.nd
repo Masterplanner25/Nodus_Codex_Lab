@@ -232,32 +232,32 @@ workflow repo_change_request_v1 {
         let retryable_failure_summary = "Repository writes were applied but validation failed."
         let terminal_failure_summary = "Workflow finished with terminal error."
         let outcome_class = "terminal_failure"
-        let error_code = "workflow_finalize_error"
+        let error = {"code": "workflow_finalize_error"}
         if (final_status == "executing") {
             final_status = "completed"
             result_summary = success_summary
             outcome_class = "success"
-            error_code = nil
+            error["code"] = nil
         } else if (final_status == "pending") {
             final_status = "failed_terminal"
             result_summary = "Workflow reached finalize_run without a resolved outcome."
             outcome_class = "terminal_failure"
-            error_code = "workflow_finalize_error"
+            error["code"] = "workflow_finalize_error"
         } else if (final_status == "cancelled") {
             result_summary = cancelled_summary
             outcome_class = "cancelled"
-            error_code = "approval_not_granted"
+            error["code"] = "approval_not_granted"
         } else {
             result_summary = terminal_failure_summary
             outcome_class = "terminal_failure"
-            error_code = "workflow_finalize_error"
+            error["code"] = "workflow_finalize_error"
         }
         return {
             "result_type": "repo_change_result",
             "summary": result_summary,
             "status": final_status,
             "outcome_class": outcome_class,
-            "error_code": error_code,
+            "error_code": error["code"],
             "result_contract": {
                 "result_type": "repo_change_result",
                 "success_summary": success_summary,
